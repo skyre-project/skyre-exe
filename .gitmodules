@@ -1,0 +1,3 @@
+[submodule "skyre"]
+	path = skyre
+	url = https://github.com/skyre-project/skyre.git
