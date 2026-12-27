@@ -18,12 +18,13 @@ import argparse, base64, collections, csv, datetime, math, os, re, struct, subpr
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-STATES = ("byte-identical", "close", "far", "not in the exe")
-LABEL = {"byte-identical": "Byte-identical", "close": "Close", "far": "Far", "not in the exe": "Not in the build"}
+STATES = ("byte-identical", "ported", "close", "far", "not in the exe")
+SAME = STATES[:2]           # both are byte-identical; "ported" has its body from another project (`// body: MUDCRAB (...)` in the source)
+LABEL = {"byte-identical": "Byte-identical", "ported": "Byte-identical, Mudcrab", "close": "Close", "far": "Far", "not in the exe": "Not in the build"}
 THEME = {
-    "light": {"byte-identical": "#2da44e", "close": "#d4a72c", "far": "#bc4c00", "not in the exe": "#b6c0cd",
+    "light": {"byte-identical": "#2da44e", "ported": "#0969da", "close": "#d4a72c", "far": "#bc4c00", "not in the exe": "#b6c0cd",
               "ink": "#1f2328", "muted": "#59636e", "faint": "#818b98", "line": "#d0d7de"},
-    "dark": {"byte-identical": "#3fb950", "close": "#d29922", "far": "#db6d28", "not in the exe": "#4d5868",
+    "dark": {"byte-identical": "#3fb950", "ported": "#4493f8", "close": "#d29922", "far": "#db6d28", "not in the exe": "#4d5868",
              "ink": "#f0f6fc", "muted": "#9198a1", "faint": "#7d8590", "line": "#3d444d"},
 }
 FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif"
@@ -35,6 +36,26 @@ def area_of(source):
     return p[1] if len(p) > 1 else p[0]
 
 
+def same(states):
+    """how many of the states are byte-identical, whoever wrote the body"""
+    return sum(states.count(s) for s in SAME) if isinstance(states, list) else sum(states[s] for s in SAME)
+
+
+def ported(skyre):
+    """the functions below a line `// body: MUDCRAB (<their file>)`, as in units.csv (0x140001000)"""
+    out = set()
+    for dp, _, names in os.walk(os.path.join(skyre, "src")):
+        for f in names:
+            if f.endswith(".cpp"):
+                with open(os.path.join(dp, f), encoding="utf-8", errors="replace") as fh:
+                    t = fh.read()
+                for part in t.split("// body: MUDCRAB (")[1:]:
+                    m = re.search(r"SKD_FN\((14[0-9a-f]{7})\)|\bsub_(14[0-9a-f]{7})\(", part)
+                    if m:
+                        out.add("0x" + (m[1] or m[2]))
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ the table
 
 def table(rows):
@@ -44,12 +65,12 @@ def table(rows):
         for k in (area_of(source), "all"):
             count[k][state] += 1
             size[k][state] += n
-    out = ["| Area | Functions | " + " | ".join(s[0].upper() + s[1:] for s in STATES) + " | Byte-identical, by size |",
+    out = ["| Area | Functions | " + " | ".join(LABEL[s] for s in STATES) + " | Byte-identical, by size |",
            "|---" * (len(STATES) + 3) + "|"]
     for k in sorted(count, key=lambda k: (k == "all", -sum(count[k].values()))):
         c, n = count[k], sum(count[k].values())
         out.append("| %s | %d | %s | %.1f %% |" % ("**all**" if k == "all" else k, n, " | ".join("%d (%.1f %%)" % (c[s], 100 * c[s] / n) for s in STATES),
-                                                   100 * size[k][STATES[0]] / max(1, sum(size[k].values()))))
+                                                   100 * same(size[k]) / max(1, sum(size[k].values()))))
     return out
 
 
@@ -99,7 +120,7 @@ def donut(out, rows, t, x0, y0, width):
         out.append('<path d="M%s A%d,%d 0 %d 1 %s L%s A%d,%d 0 %d 0 %s Z" fill="%s"/>' % (at(R, p), R, R, big, at(R, q), at(r, q), r, r, big, at(r, p), t[s]))
         a = b
     out.append('<text x="%g" y="%g" text-anchor="middle" font-size="28" font-weight="600" fill="%s">%s %%</text>'
-               % (cx, cy + 2, t["ink"], pct(100 * size[STATES[0]] / total)))
+               % (cx, cy + 2, t["ink"], pct(100 * same(size) / total)))
     out.append('<text x="%g" y="%g" text-anchor="middle" font-size="13" fill="%s">byte-identical</text>' % (cx, cy + 24, t["muted"]))
     y = y0 + 2 * R + 34
     for s in STATES:
@@ -126,7 +147,7 @@ def picture(rows, t):
     waffle(out, 0, top, squares(states, 400), 20, round((hero - 19 * gap) / 20, 2), gap, t)
     y = top + hero + 34
     out.append('<text x="0" y="%g" font-size="30" font-weight="600" fill="%s">%s %%<tspan font-size="14" font-weight="400" fill="%s" dx="8">byte-identical</tspan></text>'
-               % (y, t["ink"], pct(100 * states.count(STATES[0]) / len(states)), t["muted"]))
+               % (y, t["ink"], pct(100 * same(states) / len(states)), t["muted"]))
     out.append('<text x="0" y="%g" font-size="13" fill="%s">Whole executable · %s functions</text>' % (y + 22, t["faint"], format(len(states), ",")))
     by = collections.defaultdict(list)
     for s, _, source in rows:
@@ -136,7 +157,7 @@ def picture(rows, t):
         x0, y0 = hero + 48 + i % 3 * (tile_w + col_gap), top + i // 3 * (tile_h + row_gap)
         waffle(out, x0, y0, squares(by[name], 100), 10, sq, gap, t)
         out.append('<text x="%g" y="%g" font-size="19" font-weight="600" fill="%s">%s %%<tspan font-size="13" font-weight="500" fill="%s" dx="7">%s</tspan></text>'
-                   % (x0, y0 + tile_w + 24, t["ink"], pct(100 * by[name].count(STATES[0]) / len(by[name])), t["muted"], name))
+                   % (x0, y0 + tile_w + 24, t["ink"], pct(100 * same(by[name]) / len(by[name])), t["muted"], name))
         out.append('<text x="%g" y="%g" font-size="12" fill="%s">%s functions</text>' % (x0, y0 + tile_w + 42, t["faint"], format(len(by[name]), ",")))
     x = hero + 48 + 3 * tile_w + 2 * col_gap + 56
     out.append('<line x1="%g" y1="4" x2="%g" y2="%d" stroke="%s" stroke-width="1"/>' % (x - 28, x - 28, H - 4, t["line"]))
@@ -164,10 +185,10 @@ def full_map(rows, cols=400, cell=3):
         by[area_of(source)][os.path.dirname(source)].append(STATES.index(s))
     for name in [a for a in AREAS if a in by] + sorted(a for a in by if a not in AREAS):
         n = sum(len(x) for x in by[name].values())
-        same = sum(x.count(0) for x in by[name].values())
+        ident = sum(i < len(SAME) for x in by[name].values() for i in x)
         if grid:
             grid.append([None] * cols)
-        labels.append((len(grid), "%s  (%s functions, %.0f %% byte-identical)" % (name, format(n, ","), 100 * same / n)))
+        labels.append((len(grid), "%s  (%s functions, %.0f %% byte-identical)" % (name, format(n, ","), 100 * ident / n)))
         grid += [[None] * cols for _ in range(4)]
         blocks = []
         for folder, st in by[name].items():
@@ -215,8 +236,8 @@ def match_column(path, score):
     rows = list(csv.DictReader(text.splitlines()))
     head = [c for c in rows[0] if c != "match"] + ["match"]
     for r in rows:
-        state, same = score.get(r["va"], ("", ""))
-        r["match"] = "byte" if state == STATES[0] else "%.0f" % math.floor(float(same)) if state in STATES[1:3] else ""
+        state, share = score.get(r["va"], ("", ""))
+        r["match"] = "byte" if state == STATES[0] else "%.0f" % math.floor(float(share)) if state in ("close", "far") else ""
     with open(path, "w", encoding="utf-8", newline="") as fh:
         w = csv.DictWriter(fh, head, lineterminator="\r\n" if "\r\n" in text[:400] else "\n")
         w.writeheader()
@@ -230,7 +251,7 @@ def readme_line(rows, day):
         size[s] += n
     a, b = sum(count.values()), sum(size.values())
     return ("**%.1f %%** of the %s functions with source are byte-identical, **%.1f %%** of the code by size (build of %d %s)."
-            % (100 * count[STATES[0]] / a, format(a, ","), 100 * size[STATES[0]] / b, day.day, day.strftime("%B %Y")))
+            % (100 * same(count) / a, format(a, ","), 100 * same(size) / b, day.day, day.strftime("%B %Y")))
 
 
 def readme(path, line):
@@ -267,7 +288,8 @@ def main():
         S = list(csv.DictReader(fh))
     if not S or "state" not in S[0]:
         sys.exit("progress: %s does not come from score.py --csv" % a.scores)
-    rows = [(r["state"], int(r["size"] or 0), r["source"]) for r in S]
+    theirs = ported(a.skyre)
+    rows = [("ported" if r["state"] == STATES[0] and r["va"] in theirs else r["state"], int(r["size"] or 0), r["source"]) for r in S]
     units = os.path.join(a.skyre, "units")
     out = a.out or units
     os.makedirs(out, exist_ok=True)
